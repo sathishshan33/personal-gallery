@@ -1,0 +1,18 @@
+{
+  "users": {
+    "shansathish30@gmail.com": {
+      "favorites": [],
+      "recentlyViewed": {
+        "1gdeyNKRX2Z5k50YRN73n3NQP6-o-F7Zf": "2026-12-07T19:07:32.944Z"
+      },
+      "albums": [],
+      "preferences": {
+        "theme": "obsidian",
+        "gridDensity": "comfortable",
+        "defaultView": "grid",
+        "defaultSort": "newest",
+        "videoAutoplay": false
+      }
+    }
+  }
+}
