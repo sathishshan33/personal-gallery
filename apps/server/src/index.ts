@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -56,6 +58,19 @@ app.use('/api/media', mediaRoutes);
 app.use('/api/albums', albumRoutes);
 app.use('/api/preferences', preferenceRoutes);
 app.use('/api/videos', videoRoutes);
+
+// Serve built frontend under /web only (root / stays 404)
+const webDistDir = path.join(env.ROOT_DIR, 'apps', 'web', 'dist');
+app.use('/web', express.static(webDistDir, { index: false }));
+
+app.get(['/web', '/web/*'], (_req, res) => {
+  const indexHtml = path.join(webDistDir, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    res.sendFile(indexHtml);
+    return;
+  }
+  res.status(503).send('Frontend build not found. Run "npm run build" first.');
+});
 
 // 404 handler
 app.use((_req, res) => {

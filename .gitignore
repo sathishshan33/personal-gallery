@@ -6,6 +6,7 @@ build/
 apps/*/.env
 apps/*/dist/
 storage/
+.data/
 tmp/
 *.log
 .DS_Store

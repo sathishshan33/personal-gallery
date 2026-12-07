@@ -6,10 +6,11 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "concurrently -n \"SERVER,WEB\" -c \"red,cyan\" \"npm run dev --workspace=apps/server\" \"npm run dev --workspace=apps/web\"",
+    "dev": "concurrently -n \"SERVER,WEB\" -c \"red,cyan\" \"npm run dev --workspace=apps/server\" \"npm run build --workspace=apps/web -- --watch\"",
     "dev:server": "npm run dev --workspace=apps/server",
     "dev:web": "npm run dev --workspace=apps/web",
     "build": "npm run build --workspace=apps/server && npm run build --workspace=apps/web",
+    "start": "npm run start --workspace=apps/server",
     "typecheck": "npm run typecheck --workspace=apps/server && npm run typecheck --workspace=apps/web"
   },
   "devDependencies": {

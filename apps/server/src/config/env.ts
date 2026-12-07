@@ -14,7 +14,7 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
-  CLIENT_URL: z.string().url().default('http://localhost:5173'),
+  CLIENT_URL: z.string().url().default('http://localhost:4000/web'),
   SERVER_URL: z.string().url().default('http://localhost:4000'),
   SESSION_SECRET: z.string().optional(),
   ALLOWED_EMAILS: z.string().optional().default(''),
