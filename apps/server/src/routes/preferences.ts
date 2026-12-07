@@ -15,7 +15,7 @@ const updatePrefsSchema = z.object({
 });
 
 router.get('/', async (req, res) => {
-  const preferences = await getPreferences(req.session!.user.email);
+  const preferences = await getPreferences(req.session!);
   res.json({ preferences });
 });
 
@@ -25,7 +25,7 @@ router.patch('/', async (req, res) => {
     res.status(400).json({ error: 'Invalid preferences payload' });
     return;
   }
-  const preferences = await updatePreferences(req.session!.user.email, parsed.data);
+  const preferences = await updatePreferences(req.session!, parsed.data);
   res.json({ preferences });
 });
 

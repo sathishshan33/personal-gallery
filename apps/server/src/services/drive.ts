@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import type { Request, Response } from 'express';
 import { google, type drive_v3 } from 'googleapis';
 import { env } from '../config/env.js';
@@ -7,6 +8,7 @@ import type { MediaItem } from '../types/media.js';
 import { detectMediaCategory, getExtension, resolveMimeType } from '../utils/mediaTypes.js';
 
 const GALLERY_FOLDER_NAME = 'personal-gallery';
+export const GALLERY_DATA_FILENAME = 'gallery-data.json';
 const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{10,128}$/;
 
 function createDriveClient(session: SessionData): {
@@ -111,7 +113,7 @@ export async function listDriveMedia(session: SessionData): Promise<MediaItem[]>
 
   do {
     const res = await drive.files.list({
-      q: `'${folderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`,
+      q: `'${folderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and name != '${GALLERY_DATA_FILENAME}' and trashed = false`,
       fields:
         'nextPageToken, files(id, name, mimeType, size, createdTime, modifiedTime, thumbnailLink, videoMediaMetadata, imageMediaMetadata)',
       orderBy: 'createdTime desc',
@@ -120,6 +122,7 @@ export async function listDriveMedia(session: SessionData): Promise<MediaItem[]>
     });
 
     for (const file of res.data.files ?? []) {
+      if (file.name === GALLERY_DATA_FILENAME) continue;
       const mapped = mapDriveFileToMediaItem(file);
       if (mapped) items.push(mapped);
     }
@@ -401,6 +404,93 @@ export async function getDriveQuota(session: SessionData): Promise<{
     limit: q?.limit ? Number(q.limit) : null,
     usage: q?.usage ? Number(q.usage) : null,
   };
+}
+
+export async function readDriveMetadataFile<T>(
+  session: SessionData
+): Promise<{ fileId: string | null; data: T | null }> {
+  const { drive } = createDriveClient(session);
+  const folderId = await findOrCreateGalleryFolder(drive);
+
+  const listRes = await drive.files.list({
+    q: `'${folderId}' in parents and name = '${GALLERY_DATA_FILENAME}' and trashed = false`,
+    fields: 'files(id)',
+    spaces: 'drive',
+    pageSize: 1,
+  });
+
+  const fileId = listRes.data.files?.[0]?.id ?? null;
+  if (!fileId) {
+    return { fileId: null, data: null };
+  }
+
+  const contentRes = await drive.files.get(
+    { fileId, alt: 'media' },
+    { responseType: 'text' }
+  );
+
+  try {
+    const raw =
+      typeof contentRes.data === 'string'
+        ? contentRes.data
+        : JSON.stringify(contentRes.data);
+    return { fileId, data: JSON.parse(raw) as T };
+  } catch {
+    return { fileId, data: null };
+  }
+}
+
+export async function writeDriveMetadataFile(
+  session: SessionData,
+  jsonText: string,
+  existingFileId?: string | null
+): Promise<string> {
+  const { drive } = createDriveClient(session);
+  const folderId = await findOrCreateGalleryFolder(drive);
+
+  let targetFileId = existingFileId ?? null;
+  if (!targetFileId) {
+    const listRes = await drive.files.list({
+      q: `'${folderId}' in parents and name = '${GALLERY_DATA_FILENAME}' and trashed = false`,
+      fields: 'files(id)',
+      spaces: 'drive',
+      pageSize: 1,
+    });
+    targetFileId = listRes.data.files?.[0]?.id ?? null;
+  }
+
+  if (targetFileId) {
+    try {
+      await drive.files.update({
+        fileId: targetFileId,
+        media: {
+          mimeType: 'application/json',
+          body: Readable.from([jsonText]),
+        },
+      });
+      return targetFileId;
+    } catch {
+      // File may have been deleted/trashed in Drive; fall through to re-create
+    }
+  }
+
+  const created = await drive.files.create({
+    requestBody: {
+      name: GALLERY_DATA_FILENAME,
+      parents: [folderId],
+      mimeType: 'application/json',
+    },
+    media: {
+      mimeType: 'application/json',
+      body: Readable.from([jsonText]),
+    },
+    fields: 'id',
+  });
+
+  if (!created.data.id) {
+    throw new Error('Failed to save gallery-data.json in Google Drive');
+  }
+  return created.data.id;
 }
 
 // Legacy aliases

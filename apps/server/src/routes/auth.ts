@@ -10,6 +10,7 @@ import {
 } from '../services/session.js';
 import { getCookieOptions, SESSION_COOKIE_NAME } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/security.js';
+import { clearUserGalleryCache } from '../services/galleryStore.js';
 
 const router = Router();
 const OAUTH_STATE_COOKIE = 'pg_oauth_state';
@@ -133,6 +134,7 @@ router.post('/logout', (req, res) => {
   const session = getSessionFromCookie(rawCookie);
 
   if (session) {
+    clearUserGalleryCache(session.user.email);
     deleteSession(session.id);
   }
 

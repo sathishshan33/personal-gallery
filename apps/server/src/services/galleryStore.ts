@@ -3,9 +3,10 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../config/env.js';
 import type { Album, UserPreferences } from '../types/media.js';
+import { readDriveMetadataFile, writeDriveMetadataFile } from './drive.js';
+import type { SessionData } from './session.js';
 
-const STORE_DIR = env.DATA_DIR;
-const STORE_FILE = path.join(STORE_DIR, 'gallery-data.json');
+const LEGACY_LOCAL_STORE_FILE = path.join(env.DATA_DIR, 'gallery-data.json');
 
 export interface UserGalleryState {
   favorites: string[];
@@ -22,167 +23,226 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   videoAutoplay: false,
 };
 
-interface StoreData {
-  users: Record<string, UserGalleryState>;
+interface UserCacheEntry {
+  state: UserGalleryState;
+  driveFileId: string | null;
+  writeQueue: Promise<void>;
+  viewSyncTimer: NodeJS.Timeout | null;
 }
 
-let store: StoreData = { users: {} };
-let loaded = false;
-let writeQueue: Promise<void> = Promise.resolve();
+const userCache = new Map<string, UserCacheEntry>();
+const pendingLoads = new Map<string, Promise<UserCacheEntry>>();
 
 function normalizeKey(raw: string): string {
   return raw.startsWith('drive:') ? raw.slice('drive:'.length) : raw;
 }
 
-async function loadStore(): Promise<void> {
-  if (loaded) return;
-  loaded = true;
+function normalizeUserState(raw?: Partial<UserGalleryState> | null): UserGalleryState {
+  const favorites = Array.from(new Set((raw?.favorites ?? []).map(normalizeKey)));
+  const recentlyViewed: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw?.recentlyViewed ?? {})) {
+    if (typeof v === 'string') {
+      recentlyViewed[normalizeKey(k)] = v;
+    }
+  }
+  const albums: Album[] = (raw?.albums ?? []).map((a) => ({
+    ...a,
+    mediaKeys: Array.from(new Set((a.mediaKeys ?? []).map(normalizeKey))),
+    coverMediaKey: a.coverMediaKey ? normalizeKey(a.coverMediaKey) : undefined,
+  }));
+
+  return {
+    favorites,
+    recentlyViewed,
+    albums,
+    preferences: {
+      ...DEFAULT_PREFERENCES,
+      ...(raw?.preferences ?? {}),
+    },
+  };
+}
+
+function getUserKey(session: SessionData): string {
+  return session.user.email.trim().toLowerCase() || 'default';
+}
+
+async function readLegacyLocalUserState(emailKey: string): Promise<UserGalleryState | null> {
   try {
-    const raw = await fsp.readFile(STORE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as StoreData;
-    if (parsed && typeof parsed === 'object' && parsed.users) {
-      store = parsed;
-      // Safely normalize legacy drive:<id> keys to <id> without touching local: entries
-      for (const userState of Object.values(store.users)) {
-        userState.favorites = Array.from(
-          new Set((userState.favorites ?? []).map(normalizeKey))
-        );
-        const migratedViews: Record<string, string> = {};
-        for (const [k, v] of Object.entries(userState.recentlyViewed ?? {})) {
-          migratedViews[normalizeKey(k)] = v;
-        }
-        userState.recentlyViewed = migratedViews;
-        for (const album of userState.albums ?? []) {
-          album.mediaKeys = Array.from(new Set((album.mediaKeys ?? []).map(normalizeKey)));
-          if (album.coverMediaKey) {
-            album.coverMediaKey = normalizeKey(album.coverMediaKey);
-          }
-        }
+    const raw = await fsp.readFile(LEGACY_LOCAL_STORE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as { users?: Record<string, Partial<UserGalleryState>> };
+    const found = parsed?.users?.[emailKey];
+    return found ? normalizeUserState(found) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getOrLoadEntry(session: SessionData): Promise<UserCacheEntry> {
+  const key = getUserKey(session);
+  const cached = userCache.get(key);
+  if (cached) return cached;
+
+  const inflight = pendingLoads.get(key);
+  if (inflight) return inflight;
+
+  const loadPromise = (async (): Promise<UserCacheEntry> => {
+    const { fileId, data } = await readDriveMetadataFile<Partial<UserGalleryState>>(session);
+
+    let state: UserGalleryState;
+    let needsInitialWrite = false;
+
+    if (data) {
+      state = normalizeUserState(data);
+    } else {
+      const legacy = await readLegacyLocalUserState(key);
+      if (legacy) {
+        state = legacy;
+        needsInitialWrite = true;
+      } else {
+        state = normalizeUserState(null);
       }
     }
-  } catch {
-    store = { users: {} };
-  }
-}
 
-function persistStore(): Promise<void> {
-  writeQueue = writeQueue.then(async () => {
-    await fsp.mkdir(STORE_DIR, { recursive: true });
-    const tmp = `${STORE_FILE}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(store, null, 2), 'utf8');
-    await fsp.rename(tmp, STORE_FILE);
+    const entry: UserCacheEntry = {
+      state,
+      driveFileId: fileId,
+      writeQueue: Promise.resolve(),
+      viewSyncTimer: null,
+    };
+
+    userCache.set(key, entry);
+
+    if (needsInitialWrite) {
+      await persistEntryToDrive(session, entry);
+    }
+
+    return entry;
+  })().finally(() => {
+    pendingLoads.delete(key);
   });
-  return writeQueue;
+
+  pendingLoads.set(key, loadPromise);
+  return loadPromise;
 }
 
-function getUserKey(email: string): string {
-  return email.trim().toLowerCase() || 'default';
+function persistEntryToDrive(session: SessionData, entry: UserCacheEntry): Promise<void> {
+  const snapshot = JSON.stringify(entry.state, null, 2);
+  entry.writeQueue = entry.writeQueue.then(async () => {
+    const updatedId = await writeDriveMetadataFile(session, snapshot, entry.driveFileId);
+    entry.driveFileId = updatedId;
+  });
+  return entry.writeQueue;
 }
 
-async function getOrCreateUserState(email: string): Promise<UserGalleryState> {
-  await loadStore();
-  const key = getUserKey(email);
-  if (!store.users[key]) {
-    store.users[key] = {
-      favorites: [],
-      recentlyViewed: {},
-      albums: [],
-      preferences: { ...DEFAULT_PREFERENCES },
-    };
-  } else {
-    store.users[key].preferences = {
-      ...DEFAULT_PREFERENCES,
-      ...store.users[key].preferences,
-    };
+export function clearUserGalleryCache(email: string): void {
+  const key = email.trim().toLowerCase() || 'default';
+  const entry = userCache.get(key);
+  if (entry?.viewSyncTimer) {
+    clearTimeout(entry.viewSyncTimer);
   }
-  return store.users[key];
+  userCache.delete(key);
 }
 
-export async function getUserGalleryState(email: string): Promise<UserGalleryState> {
-  return getOrCreateUserState(email);
+export async function getUserGalleryState(session: SessionData): Promise<UserGalleryState> {
+  const entry = await getOrLoadEntry(session);
+  return entry.state;
 }
 
 export async function toggleFavorite(
-  email: string,
+  session: SessionData,
   rawKey: string,
   favorite?: boolean
 ): Promise<boolean> {
   const mediaKey = normalizeKey(rawKey);
-  const state = await getOrCreateUserState(email);
-  const idx = state.favorites.indexOf(mediaKey);
+  const entry = await getOrLoadEntry(session);
+  const idx = entry.state.favorites.indexOf(mediaKey);
   const shouldBeFav = favorite !== undefined ? favorite : idx === -1;
 
   if (shouldBeFav && idx === -1) {
-    state.favorites.push(mediaKey);
+    entry.state.favorites.push(mediaKey);
   } else if (!shouldBeFav && idx !== -1) {
-    state.favorites.splice(idx, 1);
+    entry.state.favorites.splice(idx, 1);
   }
 
-  await persistStore();
+  await persistEntryToDrive(session, entry);
   return shouldBeFav;
 }
 
 export async function bulkSetFavorites(
-  email: string,
+  session: SessionData,
   rawKeys: string[],
   favorite: boolean
 ): Promise<string[]> {
-  const state = await getOrCreateUserState(email);
-  const set = new Set(state.favorites);
+  const entry = await getOrLoadEntry(session);
+  const set = new Set(entry.state.favorites);
   for (const raw of rawKeys) {
     const key = normalizeKey(raw);
     if (favorite) set.add(key);
     else set.delete(key);
   }
-  state.favorites = Array.from(set);
-  await persistStore();
-  return state.favorites;
+  entry.state.favorites = Array.from(set);
+  await persistEntryToDrive(session, entry);
+  return entry.state.favorites;
 }
 
-export async function recordMediaView(email: string, rawKey: string): Promise<string> {
+export async function recordMediaView(session: SessionData, rawKey: string): Promise<string> {
   const mediaKey = normalizeKey(rawKey);
-  const state = await getOrCreateUserState(email);
+  const entry = await getOrLoadEntry(session);
   const now = new Date().toISOString();
-  state.recentlyViewed[mediaKey] = now;
+  entry.state.recentlyViewed[mediaKey] = now;
 
-  const entries = Object.entries(state.recentlyViewed);
+  const entries = Object.entries(entry.state.recentlyViewed);
   if (entries.length > 500) {
     entries.sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]));
-    state.recentlyViewed = Object.fromEntries(entries.slice(0, 500));
+    entry.state.recentlyViewed = Object.fromEntries(entries.slice(0, 500));
   }
 
-  await persistStore();
+  // Debounce Drive writes for view tracking so rapid navigation stays fast
+  if (entry.viewSyncTimer) {
+    clearTimeout(entry.viewSyncTimer);
+  }
+  entry.viewSyncTimer = setTimeout(() => {
+    entry.viewSyncTimer = null;
+    persistEntryToDrive(session, entry).catch((err) => {
+      console.error('[STORE] Failed to sync view history to Drive:', err);
+    });
+  }, 1500);
+  entry.viewSyncTimer.unref();
+
   return now;
 }
 
-export async function cleanupDeletedMedia(email: string, rawKeys: string[]): Promise<void> {
-  const state = await getOrCreateUserState(email);
+export async function cleanupDeletedMedia(
+  session: SessionData,
+  rawKeys: string[]
+): Promise<void> {
+  const entry = await getOrLoadEntry(session);
   const removed = new Set(rawKeys.map(normalizeKey));
-  state.favorites = state.favorites.filter((k) => !removed.has(k));
+  entry.state.favorites = entry.state.favorites.filter((k) => !removed.has(k));
   for (const k of removed) {
-    delete state.recentlyViewed[k];
+    delete entry.state.recentlyViewed[k];
   }
-  for (const album of state.albums) {
+  for (const album of entry.state.albums) {
     album.mediaKeys = album.mediaKeys.filter((k) => !removed.has(k));
     if (album.coverMediaKey && removed.has(album.coverMediaKey)) {
       album.coverMediaKey = album.mediaKeys[0];
     }
   }
-  await persistStore();
+  await persistEntryToDrive(session, entry);
 }
 
-export async function listAlbums(email: string): Promise<Album[]> {
-  const state = await getOrCreateUserState(email);
-  return state.albums;
+export async function listAlbums(session: SessionData): Promise<Album[]> {
+  const entry = await getOrLoadEntry(session);
+  return entry.state.albums;
 }
 
 export async function createAlbum(
-  email: string,
+  session: SessionData,
   name: string,
   description?: string,
   rawKeys: string[] = []
 ): Promise<Album> {
-  const state = await getOrCreateUserState(email);
+  const entry = await getOrLoadEntry(session);
   const now = new Date().toISOString();
   const uniqueKeys = Array.from(new Set(rawKeys.map(normalizeKey)));
   const album: Album = {
@@ -194,18 +254,18 @@ export async function createAlbum(
     createdAt: now,
     updatedAt: now,
   };
-  state.albums.unshift(album);
-  await persistStore();
+  entry.state.albums.unshift(album);
+  await persistEntryToDrive(session, entry);
   return album;
 }
 
 export async function updateAlbum(
-  email: string,
+  session: SessionData,
   albumId: string,
   updates: { name?: string; description?: string; coverMediaKey?: string | null }
 ): Promise<Album | null> {
-  const state = await getOrCreateUserState(email);
-  const album = state.albums.find((a) => a.id === albumId);
+  const entry = await getOrLoadEntry(session);
+  const album = entry.state.albums.find((a) => a.id === albumId);
   if (!album) return null;
 
   if (updates.name !== undefined) {
@@ -220,26 +280,26 @@ export async function updateAlbum(
       : undefined;
   }
   album.updatedAt = new Date().toISOString();
-  await persistStore();
+  await persistEntryToDrive(session, entry);
   return album;
 }
 
-export async function deleteAlbum(email: string, albumId: string): Promise<boolean> {
-  const state = await getOrCreateUserState(email);
-  const before = state.albums.length;
-  state.albums = state.albums.filter((a) => a.id !== albumId);
-  if (state.albums.length === before) return false;
-  await persistStore();
+export async function deleteAlbum(session: SessionData, albumId: string): Promise<boolean> {
+  const entry = await getOrLoadEntry(session);
+  const before = entry.state.albums.length;
+  entry.state.albums = entry.state.albums.filter((a) => a.id !== albumId);
+  if (entry.state.albums.length === before) return false;
+  await persistEntryToDrive(session, entry);
   return true;
 }
 
 export async function addMediaToAlbum(
-  email: string,
+  session: SessionData,
   albumId: string,
   rawKeys: string[]
 ): Promise<Album | null> {
-  const state = await getOrCreateUserState(email);
-  const album = state.albums.find((a) => a.id === albumId);
+  const entry = await getOrLoadEntry(session);
+  const album = entry.state.albums.find((a) => a.id === albumId);
   if (!album) return null;
 
   const merged = new Set([...album.mediaKeys, ...rawKeys.map(normalizeKey)]);
@@ -248,17 +308,17 @@ export async function addMediaToAlbum(
     album.coverMediaKey = album.mediaKeys[0];
   }
   album.updatedAt = new Date().toISOString();
-  await persistStore();
+  await persistEntryToDrive(session, entry);
   return album;
 }
 
 export async function removeMediaFromAlbum(
-  email: string,
+  session: SessionData,
   albumId: string,
   rawKeys: string[]
 ): Promise<Album | null> {
-  const state = await getOrCreateUserState(email);
-  const album = state.albums.find((a) => a.id === albumId);
+  const entry = await getOrLoadEntry(session);
+  const album = entry.state.albums.find((a) => a.id === albumId);
   if (!album) return null;
 
   const toRemove = new Set(rawKeys.map(normalizeKey));
@@ -267,24 +327,24 @@ export async function removeMediaFromAlbum(
     album.coverMediaKey = album.mediaKeys[0];
   }
   album.updatedAt = new Date().toISOString();
-  await persistStore();
+  await persistEntryToDrive(session, entry);
   return album;
 }
 
-export async function getPreferences(email: string): Promise<UserPreferences> {
-  const state = await getOrCreateUserState(email);
-  return state.preferences;
+export async function getPreferences(session: SessionData): Promise<UserPreferences> {
+  const entry = await getOrLoadEntry(session);
+  return entry.state.preferences;
 }
 
 export async function updatePreferences(
-  email: string,
+  session: SessionData,
   partial: Partial<UserPreferences>
 ): Promise<UserPreferences> {
-  const state = await getOrCreateUserState(email);
-  state.preferences = {
-    ...state.preferences,
+  const entry = await getOrLoadEntry(session);
+  entry.state.preferences = {
+    ...entry.state.preferences,
     ...partial,
   };
-  await persistStore();
-  return state.preferences;
+  await persistEntryToDrive(session, entry);
+  return entry.state.preferences;
 }

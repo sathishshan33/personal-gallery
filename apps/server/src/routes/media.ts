@@ -71,7 +71,7 @@ router.get('/', async (req, res) => {
   try {
     const [items, userState] = await Promise.all([
       listDriveMedia(session),
-      getUserGalleryState(session.user.email),
+      getUserGalleryState(session),
     ]);
 
     const favSet = new Set(userState.favorites);
@@ -214,7 +214,7 @@ router.post('/favorite', async (req, res) => {
     return;
   }
   const isFavorite = await toggleFavorite(
-    req.session!.user.email,
+    req.session!,
     parsed.data.key,
     parsed.data.favorite
   );
@@ -233,7 +233,7 @@ router.post('/bulk-favorite', async (req, res) => {
     return;
   }
   const favorites = await bulkSetFavorites(
-    req.session!.user.email,
+    req.session!,
     parsed.data.keys,
     parsed.data.favorite
   );
@@ -250,7 +250,7 @@ router.post('/view', async (req, res) => {
     res.status(400).json({ error: 'Invalid view payload' });
     return;
   }
-  const lastViewedAt = await recordMediaView(req.session!.user.email, parsed.data.key);
+  const lastViewedAt = await recordMediaView(req.session!, parsed.data.key);
   res.json({ lastViewedAt });
 });
 
@@ -280,7 +280,7 @@ router.post('/bulk-delete', async (req, res) => {
   }
 
   if (deletedKeys.length > 0) {
-    await cleanupDeletedMedia(session.user.email, deletedKeys);
+    await cleanupDeletedMedia(session, deletedKeys);
   }
 
   res.json({ deletedKeys, failedKeys });
@@ -355,7 +355,7 @@ router.delete('/:id', async (req, res) => {
       res.status(404).json({ error: 'Media not found in Google Drive personal-gallery/' });
       return;
     }
-    await cleanupDeletedMedia(session.user.email, [id]);
+    await cleanupDeletedMedia(session, [id]);
     res.json({ ok: true });
   } catch (err) {
     console.error('[DELETE] Error deleting Drive media:', err);

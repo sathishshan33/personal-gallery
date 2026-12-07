@@ -33,8 +33,7 @@ personal-gallery/
 └── package.json         # npm workspaces root scripts
 ```
 
-- **Media Files**: Stored in Google Drive under `personal-gallery/`.
-- **App Metadata**: Lightweight per-user organization state (favorites, albums, recently viewed, preferences) is stored in `.data/gallery-data.json`.
+- **Media & App Metadata**: Stored directly in your Google Drive `personal-gallery/` folder (`gallery-data.json` holds favorites, albums, recently viewed history, and preferences so your organization data stays with your Drive).
 
 ## Prerequisites
 

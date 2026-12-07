@@ -30,7 +30,7 @@ const albumItemsSchema = z.object({
 });
 
 router.get('/', async (req, res) => {
-  const albums = await listAlbums(req.session!.user.email);
+  const albums = await listAlbums(req.session!);
   res.json({ albums });
 });
 
@@ -42,7 +42,7 @@ router.post('/', async (req, res) => {
   }
 
   const album = await createAlbum(
-    req.session!.user.email,
+    req.session!,
     parsed.data.name,
     parsed.data.description,
     parsed.data.mediaKeys
@@ -58,7 +58,7 @@ router.patch('/:id', async (req, res) => {
     return;
   }
 
-  const album = await updateAlbum(req.session!.user.email, id, parsed.data);
+  const album = await updateAlbum(req.session!, id, parsed.data);
   if (!album) {
     res.status(404).json({ error: 'Album not found' });
     return;
@@ -68,7 +68,7 @@ router.patch('/:id', async (req, res) => {
 
 router.delete('/:id', async (req, res) => {
   const id = typeof req.params.id === 'string' ? req.params.id : '';
-  const ok = await deleteAlbum(req.session!.user.email, id);
+  const ok = await deleteAlbum(req.session!, id);
   if (!ok) {
     res.status(404).json({ error: 'Album not found' });
     return;
@@ -84,7 +84,7 @@ router.post('/:id/items', async (req, res) => {
     return;
   }
 
-  const album = await addMediaToAlbum(req.session!.user.email, id, parsed.data.mediaKeys);
+  const album = await addMediaToAlbum(req.session!, id, parsed.data.mediaKeys);
   if (!album) {
     res.status(404).json({ error: 'Album not found' });
     return;
@@ -100,7 +100,7 @@ router.delete('/:id/items', async (req, res) => {
     return;
   }
 
-  const album = await removeMediaFromAlbum(req.session!.user.email, id, parsed.data.mediaKeys);
+  const album = await removeMediaFromAlbum(req.session!, id, parsed.data.mediaKeys);
   if (!album) {
     res.status(404).json({ error: 'Album not found' });
     return;
