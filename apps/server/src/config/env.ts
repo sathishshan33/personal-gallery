@@ -15,7 +15,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
   CLIENT_URL: z.string().url().default('http://localhost:4000/web'),
-  SERVER_URL: z.string().url().default('http://localhost:4000'),
+  SERVER_URL: z.string().url().default('http://localhost:4000/api'),
   SESSION_SECRET: z.string().optional(),
   ALLOWED_EMAILS: z.string().optional().default(''),
   GOOGLE_CLIENT_ID: z.string().optional().default(''),

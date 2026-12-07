@@ -61,7 +61,7 @@ personal-gallery/
    NODE_ENV=development
    PORT=4000
    CLIENT_URL=http://localhost:4000/web
-   SERVER_URL=http://localhost:4000
+   SERVER_URL=http://localhost:4000/api
 
    # Generate a strong random string (at least 32 characters)
    SESSION_SECRET=replace_with_a_long_random_secret_at_least_32_chars
